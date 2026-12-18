@@ -32,8 +32,12 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let admin = db::connect(&args.database_url, None).await.context("connecting to Postgres")?;
-    sqlx::query(&format!("drop schema if exists {} cascade", args.schema)).execute(&admin).await?;
+    let admin = db::connect(&args.database_url, None)
+        .await
+        .context("connecting to Postgres")?;
+    sqlx::query(&format!("drop schema if exists {} cascade", args.schema))
+        .execute(&admin)
+        .await?;
     let pool = db::connect(&args.database_url, Some(&args.schema)).await?;
     db::migrate(&pool).await?;
 
@@ -109,7 +113,9 @@ async fn main() -> anyhow::Result<()> {
                 "        {}: published {}, product page {}",
                 m.sku,
                 shelfline::money::format_cents(m.published),
-                m.page.map(shelfline::money::format_cents).unwrap_or_else(|| "missing".into())
+                m.page
+                    .map(shelfline::money::format_cents)
+                    .unwrap_or_else(|| "missing".into())
             );
         }
     }
@@ -138,7 +144,10 @@ async fn cycle(pool: &PgPool, base_url: &str, slot: &str, workers: usize) -> any
     for h in handles {
         events.extend(h.await??);
     }
-    println!("{queued} jobs, {workers} workers, {:.1}s", start.elapsed().as_secs_f64());
+    println!(
+        "{queued} jobs, {workers} workers, {:.1}s",
+        start.elapsed().as_secs_f64()
+    );
     Ok(events)
 }
 
@@ -177,9 +186,17 @@ fn describe(events: &[Event], store: &str) -> String {
     let mut parts = Vec::new();
     for e in events {
         match e {
-            Event::Retrying { store: s, attempt, .. } if s == store => parts.push((*attempt, format!("attempt {attempt}: 500, retried"))),
-            Event::Published { store: s, attempt } if s == store => parts.push((*attempt, format!("attempt {attempt}: published"))),
-            Event::Rejected { store: s, reason, attempt } if s == store => parts.push((*attempt, format!("rejected: {reason}"))),
+            Event::Retrying { store: s, attempt, .. } if s == store => {
+                parts.push((*attempt, format!("attempt {attempt}: 500, retried")))
+            }
+            Event::Published { store: s, attempt } if s == store => {
+                parts.push((*attempt, format!("attempt {attempt}: published")))
+            }
+            Event::Rejected {
+                store: s,
+                reason,
+                attempt,
+            } if s == store => parts.push((*attempt, format!("rejected: {reason}"))),
             _ => {}
         }
     }

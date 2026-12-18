@@ -70,7 +70,10 @@ impl Collector {
             .timeout(Duration::from_secs(10))
             .build()
             .expect("http client");
-        Self { http, base_url: base_url.into() }
+        Self {
+            http,
+            base_url: base_url.into(),
+        }
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, CollectError> {
@@ -88,7 +91,10 @@ impl Collector {
         if !status.is_success() {
             return Err(CollectError::Incomplete(format!("{path}: HTTP {status}")));
         }
-        let text = resp.text().await.map_err(|e| CollectError::Transient(format!("{path}: {e}")))?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| CollectError::Transient(format!("{path}: {e}")))?;
         serde_json::from_str(&text).map_err(|e| CollectError::Incomplete(format!("{path}: bad body: {e}")))
     }
 
@@ -102,7 +108,9 @@ impl Collector {
         let mut seen = HashSet::new();
 
         for cat in &cats.categories {
-            let first: Page = self.get(&format!("/api/{store}/menu?category={}&page=1", cat.slug)).await?;
+            let first: Page = self
+                .get(&format!("/api/{store}/menu?category={}&page=1", cat.slug))
+                .await?;
             let (page_count, total) = (first.page_count, first.total);
             // A category the store advertises but serves empty is the classic
             // silent failure: HTTP 200, valid JSON, zero rows. Refuse it.
@@ -114,7 +122,9 @@ impl Collector {
             }
             let mut items = first.items;
             for p in 2..=page_count {
-                let page: Page = self.get(&format!("/api/{store}/menu?category={}&page={p}", cat.slug)).await?;
+                let page: Page = self
+                    .get(&format!("/api/{store}/menu?category={}&page={p}", cat.slug))
+                    .await?;
                 if page.page != p || page.page_count != page_count || page.total != total {
                     return Err(CollectError::Incomplete(format!(
                         "category {:?} changed shape mid-walk on page {p}",
@@ -160,10 +170,15 @@ fn parse_item(raw: &Value, category: &str) -> Result<Observation, CollectError> 
     let bad = |e: money::MoneyError| CollectError::Incomplete(format!("{sku}: {e}"));
     let regular = money::parse_json(&field("regular")).map_err(bad)?;
     let sale = money::parse_json(&field("sale")).map_err(bad)?;
-    let offer: Option<Offer> = serde_json::from_value(field("offer"))
-        .map_err(|e| CollectError::Incomplete(format!("{sku}: offer: {e}")))?;
+    let offer: Option<Offer> =
+        serde_json::from_value(field("offer")).map_err(|e| CollectError::Incomplete(format!("{sku}: offer: {e}")))?;
     let bundle_only = field("bundle_only").as_bool().unwrap_or(false);
-    let priced = classify(&Listing { regular, sale, offer, bundle_only });
+    let priced = classify(&Listing {
+        regular,
+        sale,
+        offer,
+        bundle_only,
+    });
     Ok(Observation {
         sku,
         category: category.to_string(),

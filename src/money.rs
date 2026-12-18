@@ -39,9 +39,7 @@ pub fn parse_cents(token: &str) -> Result<Cents, MoneyError> {
     if frac.len() > 2 {
         return Err(MoneyError::SubCent(token.to_string()));
     }
-    let whole: i64 = whole
-        .parse()
-        .map_err(|_| MoneyError::NotDecimal(token.to_string()))?;
+    let whole: i64 = whole.parse().map_err(|_| MoneyError::NotDecimal(token.to_string()))?;
     let frac_cents: i64 = match frac.len() {
         0 => 0,
         1 => frac.parse::<i64>().unwrap() * 10,

@@ -57,12 +57,17 @@ pub fn wilson(successes: u32, n: u32) -> (f64, f64) {
 /// Sample up to `per_store` published direct prices from every store's
 /// current snapshot and re-read each from its product page.
 pub async fn run(pool: &PgPool, collector: &Collector, per_store: usize, seed: u64) -> anyhow::Result<AuditReport> {
-    let rows = sqlx::query("select store_id, sku, price_cents from current_price where price_kind = 'direct' order by store_id, sku")
-        .fetch_all(pool)
-        .await?;
+    let rows = sqlx::query(
+        "select store_id, sku, price_cents from current_price where price_kind = 'direct' order by store_id, sku",
+    )
+    .fetch_all(pool)
+    .await?;
     let mut by_store: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
     for r in rows {
-        by_store.entry(r.get("store_id")).or_default().push((r.get("sku"), r.get("price_cents")));
+        by_store
+            .entry(r.get("store_id"))
+            .or_default()
+            .push((r.get("sku"), r.get("price_cents")));
     }
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let (mut checked, mut exact) = (0, 0);
@@ -77,17 +82,35 @@ pub async fn run(pool: &PgPool, collector: &Collector, per_store: usize, seed: u
             if page == Some(*published) {
                 ok += 1;
             } else {
-                mismatches.push(Mismatch { store: store.clone(), sku: sku.clone(), published: *published, page });
+                mismatches.push(Mismatch {
+                    store: store.clone(),
+                    sku: sku.clone(),
+                    published: *published,
+                    page,
+                });
             }
         }
         let n = items.len() as u32;
         let (low, high) = wilson(ok, n);
-        stores.push(StoreAudit { store, checked: n, exact: ok, low, high });
+        stores.push(StoreAudit {
+            store,
+            checked: n,
+            exact: ok,
+            low,
+            high,
+        });
         checked += n;
         exact += ok;
     }
     let (low, high) = wilson(exact, checked);
-    Ok(AuditReport { checked, exact, low, high, stores, mismatches })
+    Ok(AuditReport {
+        checked,
+        exact,
+        low,
+        high,
+        stores,
+        mismatches,
+    })
 }
 
 #[cfg(test)]

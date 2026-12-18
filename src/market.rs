@@ -17,14 +17,79 @@ pub const CATEGORIES: &[(&str, &str)] = &[
     ("frozen", "Frozen"),
 ];
 
-const CHAINS: &[&str] = &["Northgate Market", "Pell & Daughters", "Fieldstone Grocers", "Corner Basket"];
+const CHAINS: &[&str] = &[
+    "Northgate Market",
+    "Pell & Daughters",
+    "Fieldstone Grocers",
+    "Corner Basket",
+];
 
 const NOUNS: &[(&str, &[&str])] = &[
-    ("pantry", &["Rolled Oats", "Basmati Rice", "Penne", "Black Beans", "Olive Oil", "Peanut Butter", "Honey", "Lentils"]),
-    ("produce", &["Gala Apples", "Bananas", "Baby Spinach", "Avocados", "Carrots", "Red Onions", "Lemons", "Blueberries"]),
-    ("dairy", &["Whole Milk", "Greek Yogurt", "Cheddar", "Butter", "Oat Milk", "Cottage Cheese", "Eggs", "Cream"]),
-    ("bakery", &["Sourdough", "Bagels", "Croissants", "Rye Loaf", "Pita", "Muffins", "Tortillas", "Baguette"]),
-    ("frozen", &["Peas", "Pizza", "Dumplings", "Berries Mix", "Waffles", "Ice Cream", "Fish Fillets", "Edamame"]),
+    (
+        "pantry",
+        &[
+            "Rolled Oats",
+            "Basmati Rice",
+            "Penne",
+            "Black Beans",
+            "Olive Oil",
+            "Peanut Butter",
+            "Honey",
+            "Lentils",
+        ],
+    ),
+    (
+        "produce",
+        &[
+            "Gala Apples",
+            "Bananas",
+            "Baby Spinach",
+            "Avocados",
+            "Carrots",
+            "Red Onions",
+            "Lemons",
+            "Blueberries",
+        ],
+    ),
+    (
+        "dairy",
+        &[
+            "Whole Milk",
+            "Greek Yogurt",
+            "Cheddar",
+            "Butter",
+            "Oat Milk",
+            "Cottage Cheese",
+            "Eggs",
+            "Cream",
+        ],
+    ),
+    (
+        "bakery",
+        &[
+            "Sourdough",
+            "Bagels",
+            "Croissants",
+            "Rye Loaf",
+            "Pita",
+            "Muffins",
+            "Tortillas",
+            "Baguette",
+        ],
+    ),
+    (
+        "frozen",
+        &[
+            "Peas",
+            "Pizza",
+            "Dumplings",
+            "Berries Mix",
+            "Waffles",
+            "Ice Cream",
+            "Fish Fillets",
+            "Edamame",
+        ],
+    ),
 ];
 
 const SIZES: &[&str] = &["8 oz", "12 oz", "16 oz", "1 lb", "2 lb", "32 oz", "6 ct", "12 ct"];
@@ -122,7 +187,7 @@ fn chain_catalog(rng: &mut ChaCha8Rng, chain_idx: usize) -> Vec<BaseItem> {
 fn store_item(rng: &mut ChaCha8Rng, b: &BaseItem) -> Item {
     // Prices that end in common retail cents, including the ones floats get wrong.
     let endings = [99, 49, 35, 15, 70, 29, 0];
-    let regular = (b.base / 100).max(1) * 100 +endings[rng.random_range(0..endings.len())];
+    let regular = (b.base / 100).max(1) * 100 + endings[rng.random_range(0..endings.len())];
     let roll: f64 = rng.random();
     let (regular, sale, offer, bundle_only) = if roll < 0.62 {
         (Some(regular), None, None, false)
@@ -130,11 +195,20 @@ fn store_item(rng: &mut ChaCha8Rng, b: &BaseItem) -> Item {
         let percent = [10, 15, 20, 25, 30][rng.random_range(0..5)];
         let num = regular * (100 - percent);
         // Platforms round both ways; the classifier must accept either.
-        let sale = if rng.random_bool(0.5) { num / 100 } else { (num + 50) / 100 };
+        let sale = if rng.random_bool(0.5) {
+            num / 100
+        } else {
+            (num + 50) / 100
+        };
         (Some(regular), Some(sale), Some(Offer::PercentOff { percent }), false)
     } else if roll < 0.90 {
         let cents = [50, 100, 150, 200][rng.random_range(0..4)].min(regular - 1);
-        (Some(regular), Some(regular - cents), Some(Offer::AmountOff { cents }), false)
+        (
+            Some(regular),
+            Some(regular - cents),
+            Some(Offer::AmountOff { cents }),
+            false,
+        )
     } else if roll < 0.95 {
         // A sale quote with no offer behind it.
         (Some(regular), Some(regular * 7 / 10), None, false)

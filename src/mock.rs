@@ -49,7 +49,10 @@ pub struct MockRetailer {
 
 impl MockRetailer {
     pub fn new(market: Market) -> Self {
-        Self { market: Arc::new(market), inner: Arc::default() }
+        Self {
+            market: Arc::new(market),
+            inner: Arc::default(),
+        }
     }
 
     pub fn market(&self) -> &Market {
@@ -115,7 +118,10 @@ async fn categories(State(m): State<MockRetailer>, Path(store): Path<String>) ->
     if !m.market.stores.contains_key(&store) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let cats: Vec<Value> = CATEGORIES.iter().map(|(slug, name)| json!({"slug": slug, "name": name})).collect();
+    let cats: Vec<Value> = CATEGORIES
+        .iter()
+        .map(|(slug, name)| json!({"slug": slug, "name": name}))
+        .collect();
     Json(json!({ "categories": cats })).into_response()
 }
 

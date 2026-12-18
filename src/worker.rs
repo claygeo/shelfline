@@ -16,14 +16,32 @@ pub struct WorkerConfig {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    Published { store: String, attempt: i32 },
-    Rejected { store: String, attempt: i32, reason: String },
-    Retrying { store: String, attempt: i32, error: String },
-    LeaseLost { store: String },
+    Published {
+        store: String,
+        attempt: i32,
+    },
+    Rejected {
+        store: String,
+        attempt: i32,
+        reason: String,
+    },
+    Retrying {
+        store: String,
+        attempt: i32,
+        error: String,
+    },
+    LeaseLost {
+        store: String,
+    },
 }
 
 /// Handle one claimed job end to end.
-pub async fn run_job(pool: &PgPool, collector: &Collector, cfg: &WorkerConfig, job: &db::Claimed) -> Result<Event, DbError> {
+pub async fn run_job(
+    pool: &PgPool,
+    collector: &Collector,
+    cfg: &WorkerConfig,
+    job: &db::Claimed,
+) -> Result<Event, DbError> {
     // Keep the lease alive while the collection runs.
     let renewer = {
         let (pool, owner, lease, id) = (pool.clone(), cfg.owner.clone(), cfg.lease, job.id);
@@ -74,10 +92,11 @@ pub async fn drain(pool: &PgPool, collector: &Collector, cfg: &WorkerConfig, slo
             continue;
         }
         db::fail_exhausted(pool).await?;
-        let open: i64 = sqlx::query_scalar("select count(*) from job where slot = $1 and status in ('queued', 'claimed')")
-            .bind(slot)
-            .fetch_one(pool)
-            .await?;
+        let open: i64 =
+            sqlx::query_scalar("select count(*) from job where slot = $1 and status in ('queued', 'claimed')")
+                .bind(slot)
+                .fetch_one(pool)
+                .await?;
         if open == 0 {
             return Ok(events);
         }

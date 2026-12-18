@@ -73,23 +73,41 @@ fn offer_outcomes(regular: Cents, offer: &Offer) -> Vec<Cents> {
 
 pub fn classify(l: &Listing) -> Priced {
     if l.bundle_only {
-        return Priced { kind: PriceKind::Conditional, cents: l.sale.or(l.regular) };
+        return Priced {
+            kind: PriceKind::Conditional,
+            cents: l.sale.or(l.regular),
+        };
     }
     let regular = match l.regular {
         Some(r) if r > 0 => r,
-        _ => return Priced { kind: PriceKind::ReferenceOnly, cents: l.sale },
+        _ => {
+            return Priced {
+                kind: PriceKind::ReferenceOnly,
+                cents: l.sale,
+            }
+        }
     };
     match (l.sale, &l.offer) {
         // No sale quote: the shopper pays the regular price.
-        (None, _) => Priced { kind: PriceKind::Direct, cents: Some(regular) },
+        (None, _) => Priced {
+            kind: PriceKind::Direct,
+            cents: Some(regular),
+        },
         // A "sale" equal to regular is not a sale.
-        (Some(s), _) if s == regular => Priced { kind: PriceKind::Direct, cents: Some(regular) },
+        (Some(s), _) if s == regular => Priced {
+            kind: PriceKind::Direct,
+            cents: Some(regular),
+        },
         // A sale the offer arithmetic reproduces is a real, direct price.
-        (Some(s), Some(o)) if offer_outcomes(regular, o).contains(&s) => {
-            Priced { kind: PriceKind::Direct, cents: Some(s) }
-        }
+        (Some(s), Some(o)) if offer_outcomes(regular, o).contains(&s) => Priced {
+            kind: PriceKind::Direct,
+            cents: Some(s),
+        },
         // Anything else is a number we can show but must not vouch for.
-        (Some(s), _) => Priced { kind: PriceKind::Unresolved, cents: Some(s) },
+        (Some(s), _) => Priced {
+            kind: PriceKind::Unresolved,
+            cents: Some(s),
+        },
     }
 }
 
@@ -98,12 +116,23 @@ mod tests {
     use super::*;
 
     fn l(regular: Option<Cents>, sale: Option<Cents>, offer: Option<Offer>) -> Listing {
-        Listing { regular, sale, offer, bundle_only: false }
+        Listing {
+            regular,
+            sale,
+            offer,
+            bundle_only: false,
+        }
     }
 
     #[test]
     fn plain_regular_price_is_direct() {
-        assert_eq!(classify(&l(Some(499), None, None)), Priced { kind: PriceKind::Direct, cents: Some(499) });
+        assert_eq!(
+            classify(&l(Some(499), None, None)),
+            Priced {
+                kind: PriceKind::Direct,
+                cents: Some(499)
+            }
+        );
     }
 
     #[test]

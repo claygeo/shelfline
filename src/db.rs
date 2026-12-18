@@ -39,7 +39,9 @@ pub async fn connect(url: &str, schema: Option<&str>) -> anyhow::Result<PgPool> 
 }
 
 pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
-    sqlx::raw_sql(include_str!("../migrations/0001_init.sql")).execute(pool).await?;
+    sqlx::raw_sql(include_str!("../migrations/0001_init.sql"))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -100,7 +102,12 @@ pub async fn claim(pool: &PgPool, owner: &str, lease: Duration, limit: i64) -> R
     .await?;
     Ok(rows
         .into_iter()
-        .map(|r| Claimed { id: r.get("id"), store_id: r.get("store_id"), slot: r.get("slot"), attempts: r.get("attempts") })
+        .map(|r| Claimed {
+            id: r.get("id"),
+            store_id: r.get("store_id"),
+            slot: r.get("slot"),
+            attempts: r.get("attempts"),
+        })
         .collect())
 }
 
@@ -170,7 +177,9 @@ pub fn shape_violation(previous: &BTreeMap<String, i64>, next: &BTreeMap<String,
         }
         let after = next.get(cat).copied().unwrap_or(0);
         if after * 2 < before {
-            return Some(format!("category {cat:?} fell from {before} to {after} items since the last published run"));
+            return Some(format!(
+                "category {cat:?} fell from {before} to {after} items since the last published run"
+            ));
         }
     }
     None
@@ -209,7 +218,15 @@ pub async fn publish(pool: &PgPool, job_id: i64, owner: &str, menu: &Menu) -> Re
     .collect();
 
     if let Some(reason) = shape_violation(&previous, &menu.shape) {
-        let run_id = insert_run(&mut tx, &store_id, job_id, "rejected", Some(&reason), menu.observations.len()).await?;
+        let run_id = insert_run(
+            &mut tx,
+            &store_id,
+            job_id,
+            "rejected",
+            Some(&reason),
+            menu.observations.len(),
+        )
+        .await?;
         finish_job(&mut tx, job_id, "rejected").await?;
         tx.commit().await?;
         return Ok(Outcome::Rejected { run_id, reason });
@@ -230,12 +247,14 @@ pub async fn publish(pool: &PgPool, job_id: i64, owner: &str, menu: &Menu) -> Re
     .bind(o.iter().map(|x| x.kind.as_str().to_string()).collect::<Vec<_>>())
     .execute(&mut *tx)
     .await?;
-    sqlx::query("insert into run_shape (run_id, category, item_count) select $1, * from unnest($2::text[], $3::bigint[])")
-        .bind(run_id)
-        .bind(menu.shape.keys().cloned().collect::<Vec<_>>())
-        .bind(menu.shape.values().copied().collect::<Vec<_>>())
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "insert into run_shape (run_id, category, item_count) select $1, * from unnest($2::text[], $3::bigint[])",
+    )
+    .bind(run_id)
+    .bind(menu.shape.keys().cloned().collect::<Vec<_>>())
+    .bind(menu.shape.values().copied().collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "insert into store_head (store_id, run_id) values ($1, $2)
          on conflict (store_id) do update set run_id = excluded.run_id, moved_at = now()",
@@ -256,7 +275,10 @@ pub async fn reject(pool: &PgPool, job_id: i64, owner: &str, reason: &str) -> Re
     let run_id = insert_run(&mut tx, &store_id, job_id, "rejected", Some(reason), 0).await?;
     finish_job(&mut tx, job_id, "rejected").await?;
     tx.commit().await?;
-    Ok(Outcome::Rejected { run_id, reason: reason.to_string() })
+    Ok(Outcome::Rejected {
+        run_id,
+        reason: reason.to_string(),
+    })
 }
 
 async fn insert_run(
@@ -307,11 +329,20 @@ mod tests {
     #[test]
     fn collapse_is_caught_and_normal_churn_is_not() {
         let before = shape(&[("dairy", 60), ("bakery", 40), ("frozen", 6)]);
-        assert_eq!(shape_violation(&before, &shape(&[("dairy", 55), ("bakery", 41), ("frozen", 6)])), None);
+        assert_eq!(
+            shape_violation(&before, &shape(&[("dairy", 55), ("bakery", 41), ("frozen", 6)])),
+            None
+        );
         assert!(shape_violation(&before, &shape(&[("dairy", 18), ("bakery", 40), ("frozen", 6)])).is_some());
-        assert!(shape_violation(&before, &shape(&[("bakery", 40), ("frozen", 6)])).is_some(), "a vanished category counts");
+        assert!(
+            shape_violation(&before, &shape(&[("bakery", 40), ("frozen", 6)])).is_some(),
+            "a vanished category counts"
+        );
         // Tiny categories are too noisy to judge.
-        assert_eq!(shape_violation(&before, &shape(&[("dairy", 60), ("bakery", 40), ("frozen", 1)])), None);
+        assert_eq!(
+            shape_violation(&before, &shape(&[("dairy", 60), ("bakery", 40), ("frozen", 1)])),
+            None
+        );
         // First run: nothing to compare against.
         assert_eq!(shape_violation(&BTreeMap::new(), &shape(&[("dairy", 1)])), None);
     }
