@@ -1,12 +1,11 @@
 //! A mock retailer API serving the synthetic market over real HTTP, with
-//! switchable faults. Every fault here is one a real menu API has produced:
+//! switchable faults. Every fault here is one a real catalog API has produced:
 //! a 200 with an empty list, pagination that stops early, a category that
 //! quietly loses most of its items, a product page that disagrees with the
 //! listing, and plain 500s.
 
 use crate::market::{Market, CATEGORIES};
 use crate::money::{format_cents, Cents};
-use crate::pricing::{classify, Listing, PriceKind};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -23,7 +22,7 @@ pub const PAGE_SIZE: usize = 25;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
-    /// The category is still advertised, but its menu answers 200 with no items.
+    /// The category is still advertised, but its catalog answers 200 with no items.
     EmptyCategory(String),
     /// The last page of every category comes back empty; totals still claim the full count.
     TruncatedPagination,
@@ -87,7 +86,7 @@ impl MockRetailer {
     pub async fn serve(self) -> anyhow::Result<String> {
         let app = Router::new()
             .route("/api/{store}/categories", get(categories))
-            .route("/api/{store}/menu", get(menu))
+            .route("/api/{store}/catalog", get(catalog))
             .route("/api/{store}/items/{sku}", get(item))
             .with_state(self);
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
@@ -101,7 +100,7 @@ impl MockRetailer {
 
 fn price(c: Option<Cents>) -> Value {
     match c {
-        // Emit a JSON number token like 4.35, the way real menu APIs do.
+        // Emit a JSON number token like 4.35, the way real catalog APIs do.
         Some(c) => Value::Number(Number::from_str(&format_cents(c)).expect("valid number")),
         None => Value::Null,
     }
@@ -126,12 +125,12 @@ async fn categories(State(m): State<MockRetailer>, Path(store): Path<String>) ->
 }
 
 #[derive(Deserialize)]
-struct MenuQuery {
+struct CatalogQuery {
     category: String,
     page: usize,
 }
 
-async fn menu(State(m): State<MockRetailer>, Path(store): Path<String>, Query(q): Query<MenuQuery>) -> Response {
+async fn catalog(State(m): State<MockRetailer>, Path(store): Path<String>, Query(q): Query<CatalogQuery>) -> Response {
     if m.take_flake(&store) {
         return server_error();
     }
@@ -180,16 +179,10 @@ async fn item(State(m): State<MockRetailer>, Path((store, sku)): Path<(String, S
     let Some((idx, i)) = s.items.iter().enumerate().find(|(_, i)| i.sku == sku) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let p = classify(&Listing {
-        regular: i.regular,
-        sale: i.sale,
-        offer: i.offer.clone(),
-        bundle_only: i.bundle_only,
-    });
-    let mut shown = match p.kind {
-        PriceKind::Direct => p.cents,
-        _ => i.regular,
-    };
+    // The product page has its own price field, set when the market was
+    // generated. It never goes through the pipeline's pricing rules, so the
+    // audit compares against something the pipeline did not compute.
+    let mut shown = i.page_price;
     if m.fault(&store) == Some(Fault::PriceDrift) && idx % 8 == 0 {
         shown = shown.map(|c| c + 50);
     }

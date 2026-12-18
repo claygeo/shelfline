@@ -17,9 +17,8 @@ jobs:
       DATABASE_URL: postgres://shelf:shelf@localhost:5432/shelfline
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      # The toolchain version is pinned in rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings

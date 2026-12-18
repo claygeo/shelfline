@@ -2,7 +2,7 @@
 //!
 //! - [`money`]: integer cents parsed from the source's decimal text, never floats.
 //! - [`pricing`]: one function decides what a listed price means.
-//! - [`collect`]: walk a store's menu and prove it complete, or refuse it.
+//! - [`collect`]: walk a store's catalog and prove it complete, or refuse it.
 //! - [`db`]: Postgres job queue with leases, immutable runs, atomic head flip.
 //! - [`worker`]: claim, collect, publish or reject or retry.
 //! - [`audit`]: re-read a sample from a second source, report a Wilson interval.

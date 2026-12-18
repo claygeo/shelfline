@@ -35,6 +35,14 @@ async fn main() -> anyhow::Result<()> {
     let admin = db::connect(&args.database_url, None)
         .await
         .context("connecting to Postgres")?;
+    anyhow::ensure!(
+        db::valid_schema(&args.schema),
+        "--schema must be a plain lowercase identifier other than public"
+    );
+    anyhow::ensure!(
+        args.chains * args.stores_per_chain >= 24,
+        "the demo injects faults across 24 stores; use at least 24"
+    );
     sqlx::query(&format!("drop schema if exists {} cascade", args.schema))
         .execute(&admin)
         .await?;
@@ -61,10 +69,10 @@ async fn main() -> anyhow::Result<()> {
     // Cycle 2: the same market, with real-world faults injected.
     let faults: Vec<(String, Fault)> = vec![
         (stores[1].clone(), Fault::EmptyCategory("dairy".into())),
-        (stores[2].clone(), Fault::TruncatedPagination),
-        (stores[3].clone(), Fault::Flaky(2)),
-        (stores[4].clone(), Fault::CategoryCollapse("produce".into())),
-        (stores[5].clone(), Fault::PriceDrift),
+        (stores[7].clone(), Fault::TruncatedPagination),
+        (stores[13].clone(), Fault::Flaky(2)),
+        (stores[19].clone(), Fault::CategoryCollapse("produce".into())),
+        (stores[22].clone(), Fault::PriceDrift),
     ];
     for (s, f) in &faults {
         mock.set_fault(s, f.clone());

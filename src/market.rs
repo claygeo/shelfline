@@ -104,6 +104,9 @@ pub struct Item {
     pub sale: Option<Cents>,
     pub offer: Option<Offer>,
     pub bundle_only: bool,
+    /// What the item's own product page shows for one unit. Set here, from
+    /// the generator's ground truth, independently of the pipeline's rules.
+    pub page_price: Option<Cents>,
 }
 
 #[derive(Debug, Clone)]
@@ -217,7 +220,11 @@ fn store_item(rng: &mut ChaCha8Rng, b: &BaseItem) -> Item {
     } else {
         (Some(0), Some(regular), None, false)
     };
+    // Ground truth for one unit: the sale if there is one, else the regular
+    // price. Bundle-only items have no single-unit page price.
+    let page_price = if bundle_only { None } else { sale.or(regular) };
     Item {
+        page_price,
         sku: b.sku.clone(),
         category: b.category,
         name: b.name.clone(),

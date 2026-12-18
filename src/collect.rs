@@ -1,8 +1,8 @@
-//! Read one store's whole menu and prove it is complete before anyone sees it.
+//! Read one store's whole catalog and prove it is complete before anyone sees it.
 //!
-//! The rule: a partial menu must never publish. A menu with 40 items missing
+//! The rule: a partial catalog must never publish. A catalog with 40 items missing
 //! looks exactly like 40 price changes, or 40 products leaving the shelf, to
-//! everything downstream. So the collector either returns a menu it can
+//! everything downstream. So the collector either returns a catalog it can
 //! account for item by item, or a reason it refused.
 
 use crate::money;
@@ -24,7 +24,7 @@ pub struct Observation {
 }
 
 #[derive(Debug)]
-pub struct Menu {
+pub struct Catalog {
     pub observations: Vec<Observation>,
     /// Item count per category, used by the shape check.
     pub shape: BTreeMap<String, i64>,
@@ -98,7 +98,7 @@ impl Collector {
         serde_json::from_str(&text).map_err(|e| CollectError::Incomplete(format!("{path}: bad body: {e}")))
     }
 
-    pub async fn collect(&self, store: &str) -> Result<Menu, CollectError> {
+    pub async fn collect(&self, store: &str) -> Result<Catalog, CollectError> {
         let cats: Categories = self.get(&format!("/api/{store}/categories")).await?;
         if cats.categories.is_empty() {
             return Err(CollectError::Incomplete("store lists no categories".into()));
@@ -109,7 +109,7 @@ impl Collector {
 
         for cat in &cats.categories {
             let first: Page = self
-                .get(&format!("/api/{store}/menu?category={}&page=1", cat.slug))
+                .get(&format!("/api/{store}/catalog?category={}&page=1", cat.slug))
                 .await?;
             let (page_count, total) = (first.page_count, first.total);
             // A category the store advertises but serves empty is the classic
@@ -123,7 +123,7 @@ impl Collector {
             let mut items = first.items;
             for p in 2..=page_count {
                 let page: Page = self
-                    .get(&format!("/api/{store}/menu?category={}&page={p}", cat.slug))
+                    .get(&format!("/api/{store}/catalog?category={}&page={p}", cat.slug))
                     .await?;
                 if page.page != p || page.page_count != page_count || page.total != total {
                     return Err(CollectError::Incomplete(format!(
@@ -150,7 +150,7 @@ impl Collector {
             }
             shape.insert(cat.slug.clone(), total as i64);
         }
-        Ok(Menu { observations, shape })
+        Ok(Catalog { observations, shape })
     }
 
     /// The second representation of one item: its product page price.
