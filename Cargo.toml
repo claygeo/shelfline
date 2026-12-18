@@ -1,0 +1,21 @@
+[package]
+name = "shelfline"
+version = "0.1.0"
+edition = "2021"
+description = "A competitor price-collection engine that fails closed: Postgres job queue, immutable snapshots, exact money."
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+rand = "0.9"
+rand_chacha = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+# arbitrary_precision keeps a JSON number's original token, so 4.35 never becomes 4.3499999.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "macros"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
