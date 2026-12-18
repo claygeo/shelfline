@@ -35,6 +35,14 @@ pub enum Event {
     },
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Handle one claimed job end to end.
 pub async fn run_job(
     pool: &PgPool,
@@ -42,37 +50,39 @@ pub async fn run_job(
     cfg: &WorkerConfig,
     job: &db::Claimed,
 ) -> Result<Event, DbError> {
-    // Keep the lease alive while the collection runs.
-    let renewer = {
-        let (pool, owner, lease, id) = (pool.clone(), cfg.owner.clone(), cfg.lease, job.id);
+    // Keep the lease alive while the collection runs. The guard aborts the
+    // renewer when this function returns, panics or is cancelled; a renewer
+    // that outlived its worker would hold the job forever.
+    let _renewer = AbortOnDrop({
+        let (pool, owner, lease, job) = (pool.clone(), cfg.owner.clone(), cfg.lease, job.clone());
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(lease / 3).await;
-                if !db::renew(&pool, id, &owner, lease).await.unwrap_or(false) {
+                if !db::renew(&pool, &job, &owner, lease).await.unwrap_or(false) {
                     break;
                 }
             }
         })
-    };
+    });
     let result = collector.collect(&job.store_id).await;
-    renewer.abort();
+    drop(_renewer);
 
     let store = job.store_id.clone();
     let attempt = job.attempts;
     let event = match result {
-        Ok(menu) => match db::publish(pool, job.id, &cfg.owner, &menu).await {
+        Ok(catalog) => match db::publish(pool, job, &cfg.owner, &catalog).await {
             Ok(Outcome::Published { .. }) => Event::Published { store, attempt },
             Ok(Outcome::Rejected { reason, .. }) => Event::Rejected { store, attempt, reason },
             Err(DbError::LeaseLost(_)) => Event::LeaseLost { store },
             Err(e) => return Err(e),
         },
-        Err(CollectError::Incomplete(reason)) => match db::reject(pool, job.id, &cfg.owner, &reason).await {
+        Err(CollectError::Incomplete(reason)) => match db::reject(pool, job, &cfg.owner, &reason).await {
             Ok(_) => Event::Rejected { store, attempt, reason },
             Err(DbError::LeaseLost(_)) => Event::LeaseLost { store },
             Err(e) => return Err(e),
         },
         Err(CollectError::Transient(error)) => {
-            match db::retry_later(pool, job.id, &cfg.owner, &error, cfg.backoff).await {
+            match db::retry_later(pool, job, &cfg.owner, &error, cfg.backoff).await {
                 Ok(()) => Event::Retrying { store, attempt, error },
                 Err(DbError::LeaseLost(_)) => Event::LeaseLost { store },
                 Err(e) => return Err(e),

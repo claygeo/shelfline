@@ -24,6 +24,7 @@ create table if not exists job (
     unique (store_id, kind, slot)
 );
 create index if not exists job_claimable on job (due_at) where status in ('queued', 'claimed');
+create index if not exists job_slot_status on job (slot, status);
 
 -- A run is one attempt to read a store. Written once, never edited.
 create table if not exists run (
@@ -35,6 +36,8 @@ create table if not exists run (
     item_count int not null,
     created_at timestamptz not null default now()
 );
+create index if not exists run_store on run (store_id, id desc);
+create index if not exists run_job on run (job_id);
 
 create table if not exists observation (
     run_id        bigint not null references run (id),
@@ -77,6 +80,21 @@ create trigger observation_immutable before update or delete on observation
 drop trigger if exists run_immutable on run;
 create trigger run_immutable before update or delete on run
     for each row execute function shelfline_immutable();
+
+drop trigger if exists run_shape_immutable on run_shape;
+create trigger run_shape_immutable before update or delete on run_shape
+    for each row execute function shelfline_immutable();
+
+-- Row triggers don't fire on TRUNCATE; statement triggers do.
+drop trigger if exists observation_no_truncate on observation;
+create trigger observation_no_truncate before truncate on observation
+    for each statement execute function shelfline_immutable();
+drop trigger if exists run_no_truncate on run;
+create trigger run_no_truncate before truncate on run
+    for each statement execute function shelfline_immutable();
+drop trigger if exists run_shape_no_truncate on run_shape;
+create trigger run_shape_no_truncate before truncate on run_shape
+    for each statement execute function shelfline_immutable();
 
 create or replace view current_price as
 select h.store_id, o.sku, o.category, o.name, o.regular_cents, o.price_cents, o.price_kind, h.run_id

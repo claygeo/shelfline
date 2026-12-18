@@ -33,7 +33,8 @@ pub fn parse_cents(token: &str) -> Result<Cents, MoneyError> {
         None => (t, ""),
     };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(whole) || !(frac.is_empty() || digits(frac)) {
+    let has_dot = t.contains('.');
+    if !digits(whole) || (has_dot && !digits(frac)) || (!has_dot && !frac.is_empty()) {
         return Err(MoneyError::NotDecimal(token.to_string()));
     }
     if frac.len() > 2 {
@@ -106,6 +107,7 @@ mod tests {
         assert!(matches!(parse_cents("1e2"), Err(MoneyError::NotDecimal(_))));
         assert!(matches!(parse_cents(""), Err(MoneyError::NotDecimal(_))));
         assert!(matches!(parse_cents(".5"), Err(MoneyError::NotDecimal(_))));
+        assert!(matches!(parse_cents("1."), Err(MoneyError::NotDecimal(_))));
     }
 
     #[test]

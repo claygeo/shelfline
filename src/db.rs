@@ -1,7 +1,7 @@
 //! Postgres is the queue, the store and the lock. One service to back up,
 //! and every piece of state is visible in plain SQL.
 
-use crate::collect::Menu;
+use crate::collect::Catalog;
 use crate::market::Market;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{Executor, Row};
@@ -19,7 +19,24 @@ pub enum DbError {
     Sql(#[from] sqlx::Error),
 }
 
+/// Schema names are interpolated into SQL, so only plain identifiers are allowed.
+pub fn valid_schema(name: &str) -> bool {
+    !name.is_empty()
+        && name != "public"
+        && name.len() < 60
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 pub async fn connect(url: &str, schema: Option<&str>) -> anyhow::Result<PgPool> {
+    if let Some(s) = schema {
+        anyhow::ensure!(
+            valid_schema(s),
+            "schema name must be a plain lowercase identifier other than public: {s:?}"
+        );
+    }
     let schema = schema.map(str::to_string);
     let pool = PgPoolOptions::new()
         .max_connections(16)
@@ -112,38 +129,40 @@ pub async fn claim(pool: &PgPool, owner: &str, lease: Duration, limit: i64) -> R
 }
 
 /// Extend a lease we still hold. Returns false if it was lost.
-pub async fn renew(pool: &PgPool, job_id: i64, owner: &str, lease: Duration) -> Result<bool, DbError> {
+pub async fn renew(pool: &PgPool, job: &Claimed, owner: &str, lease: Duration) -> Result<bool, DbError> {
     let r = sqlx::query(
-        "update job set lease_until = now() + make_interval(secs => $3)
-         where id = $1 and lease_owner = $2 and status = 'claimed' and lease_until >= now()",
+        "update job set lease_until = now() + make_interval(secs => $4)
+         where id = $1 and lease_owner = $2 and attempts = $3 and status = 'claimed' and lease_until >= now()",
     )
-    .bind(job_id)
+    .bind(job.id)
     .bind(owner)
+    .bind(job.attempts)
     .bind(lease.as_secs_f64())
     .execute(pool)
     .await?;
     Ok(r.rows_affected() == 1)
 }
 
-/// Put a job back after a transient failure, with backoff. Out of attempts: failed.
-pub async fn retry_later(pool: &PgPool, job_id: i64, owner: &str, err: &str, backoff: Duration) -> Result<(), DbError> {
-    let r = sqlx::query(
+/// Put a job back after a transient failure, with exponential backoff
+/// (`base`, then 2x, 4x, ...). Out of attempts: failed.
+pub async fn retry_later(pool: &PgPool, job: &Claimed, owner: &str, err: &str, base: Duration) -> Result<(), DbError> {
+    let mut tx = pool.begin().await?;
+    fence(&mut tx, job, owner).await?;
+    let backoff = base.as_secs_f64() * 2f64.powi(job.attempts.saturating_sub(1).min(16));
+    sqlx::query(
         "update job set
              status = case when attempts >= max_attempts then 'failed' else 'queued' end,
              outcome = case when attempts >= max_attempts then 'gave_up' else null end,
-             due_at = now() + make_interval(secs => $4),
-             lease_owner = null, lease_until = null, last_error = $3
-         where id = $1 and lease_owner = $2 and status = 'claimed'",
+             due_at = now() + make_interval(secs => $3),
+             lease_owner = null, lease_until = null, last_error = $2
+         where id = $1",
     )
-    .bind(job_id)
-    .bind(owner)
+    .bind(job.id)
     .bind(err)
-    .bind(backoff.as_secs_f64())
-    .execute(pool)
+    .bind(backoff)
+    .execute(&mut *tx)
     .await?;
-    if r.rows_affected() == 0 {
-        return Err(DbError::LeaseLost(job_id));
-    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -164,67 +183,113 @@ pub enum Outcome {
     Rejected { run_id: i64, reason: String },
 }
 
-/// A category that had at least this many items last time is checked for collapse.
+/// A category that has had at least this many items recently is checked for collapse.
 const SHAPE_MIN_BASELINE: i64 = 10;
 
-/// Compare a new menu's shape with the store's current published snapshot.
-/// A menu can be internally consistent (totals add up) and still be wrong:
-/// the source simply stopped returning most of a category. Only history shows it.
-pub fn shape_violation(previous: &BTreeMap<String, i64>, next: &BTreeMap<String, i64>) -> Option<String> {
-    for (cat, &before) in previous {
-        if before < SHAPE_MIN_BASELINE {
+/// How many recent published runs form the baseline.
+pub const SHAPE_HISTORY: i64 = 5;
+
+/// Compare a new catalog's shape with the store's recent published history.
+///
+/// A catalog can be internally consistent (totals add up) and still be wrong:
+/// the source simply stopped returning most of a category. Only history shows
+/// it. The baseline is the *largest* count in recent published runs, not the
+/// last one, so a category can't be walked down to zero in steps that each
+/// look like a modest drop.
+pub fn shape_violation(recent_max: &BTreeMap<String, i64>, next: &BTreeMap<String, i64>) -> Option<String> {
+    for (cat, &baseline) in recent_max {
+        if baseline < SHAPE_MIN_BASELINE {
             continue;
         }
-        let after = next.get(cat).copied().unwrap_or(0);
-        if after * 2 < before {
+        let now = next.get(cat).copied().unwrap_or(0);
+        if now * 2 < baseline {
             return Some(format!(
-                "category {cat:?} fell from {before} to {after} items since the last published run"
+                "category {cat:?} has {now} items; recent published runs had up to {baseline}"
             ));
         }
     }
     None
 }
 
-/// Lock the job row and confirm we still own it. Every write that ends a job
-/// goes through this fence, so a worker that stalled past its lease cannot
-/// overwrite the result of the worker that took over.
-async fn fence(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, job_id: i64, owner: &str) -> Result<String, DbError> {
+/// Lock the job row and confirm this claim still holds it. The fencing token
+/// is the attempt number the claim returned: every reclaim increments it, so a
+/// worker that stalled past its lease is refused even if the worker that took
+/// over happens to use the same owner name. Every write that ends a job goes
+/// through here.
+async fn fence(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, job: &Claimed, owner: &str) -> Result<String, DbError> {
     let row = sqlx::query(
         "select store_id from job
-         where id = $1 and lease_owner = $2 and status = 'claimed' and lease_until >= now()
+         where id = $1 and lease_owner = $2 and attempts = $3 and status = 'claimed' and lease_until >= now()
          for update",
     )
-    .bind(job_id)
+    .bind(job.id)
     .bind(owner)
+    .bind(job.attempts)
     .fetch_optional(&mut **tx)
     .await?;
-    row.map(|r| r.get("store_id")).ok_or(DbError::LeaseLost(job_id))
+    row.map(|r| r.get("store_id")).ok_or(DbError::LeaseLost(job.id))
 }
 
 /// Write a run and, if it passes the shape check, move the store's head to it.
 /// All in one transaction: readers see the old snapshot or the new one, never half.
-pub async fn publish(pool: &PgPool, job_id: i64, owner: &str, menu: &Menu) -> Result<Outcome, DbError> {
+pub async fn publish(pool: &PgPool, job: &Claimed, owner: &str, catalog: &Catalog) -> Result<Outcome, DbError> {
+    let job_id = job.id;
     let mut tx = pool.begin().await?;
-    let store_id = fence(&mut tx, job_id, owner).await?;
+    let store_id = fence(&mut tx, job, owner).await?;
 
-    let previous: BTreeMap<String, i64> = sqlx::query(
-        "select s.category, s.item_count from store_head h join run_shape s on s.run_id = h.run_id where h.store_id = $1",
+    // One publisher per store at a time, and the head never moves backwards:
+    // a slow job for an older slot must not replace a newer snapshot.
+    sqlx::query("select 1 from store where id = $1 for update")
+        .bind(&store_id)
+        .execute(&mut *tx)
+        .await?;
+    let head_job: Option<i64> =
+        sqlx::query_scalar("select r.job_id from store_head h join run r on r.id = h.run_id where h.store_id = $1")
+            .bind(&store_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if head_job.is_some_and(|h| h > job_id) {
+        let reason = "superseded: a newer job already published this store";
+        let run_id = insert_run(
+            &mut tx,
+            &store_id,
+            job_id,
+            "rejected",
+            Some(reason),
+            catalog.observations.len(),
+        )
+        .await?;
+        finish_job(&mut tx, job_id, "rejected").await?;
+        tx.commit().await?;
+        return Ok(Outcome::Rejected {
+            run_id,
+            reason: reason.into(),
+        });
+    }
+
+    let recent_max: BTreeMap<String, i64> = sqlx::query(
+        "select s.category, max(s.item_count) as item_count
+         from run_shape s
+         join (select id from run where store_id = $1 and status = 'published' order by id desc limit $2) r
+           on r.id = s.run_id
+         group by s.category",
     )
     .bind(&store_id)
+    .bind(SHAPE_HISTORY)
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .map(|r| (r.get("category"), r.get("item_count")))
     .collect();
 
-    if let Some(reason) = shape_violation(&previous, &menu.shape) {
+    if let Some(reason) = shape_violation(&recent_max, &catalog.shape) {
         let run_id = insert_run(
             &mut tx,
             &store_id,
             job_id,
             "rejected",
             Some(&reason),
-            menu.observations.len(),
+            catalog.observations.len(),
         )
         .await?;
         finish_job(&mut tx, job_id, "rejected").await?;
@@ -232,8 +297,16 @@ pub async fn publish(pool: &PgPool, job_id: i64, owner: &str, menu: &Menu) -> Re
         return Ok(Outcome::Rejected { run_id, reason });
     }
 
-    let run_id = insert_run(&mut tx, &store_id, job_id, "published", None, menu.observations.len()).await?;
-    let o = &menu.observations;
+    let run_id = insert_run(
+        &mut tx,
+        &store_id,
+        job_id,
+        "published",
+        None,
+        catalog.observations.len(),
+    )
+    .await?;
+    let o = &catalog.observations;
     sqlx::query(
         "insert into observation (run_id, sku, category, name, regular_cents, price_cents, price_kind)
          select $1, * from unnest($2::text[], $3::text[], $4::text[], $5::bigint[], $6::bigint[], $7::text[])",
@@ -251,8 +324,8 @@ pub async fn publish(pool: &PgPool, job_id: i64, owner: &str, menu: &Menu) -> Re
         "insert into run_shape (run_id, category, item_count) select $1, * from unnest($2::text[], $3::bigint[])",
     )
     .bind(run_id)
-    .bind(menu.shape.keys().cloned().collect::<Vec<_>>())
-    .bind(menu.shape.values().copied().collect::<Vec<_>>())
+    .bind(catalog.shape.keys().cloned().collect::<Vec<_>>())
+    .bind(catalog.shape.values().copied().collect::<Vec<_>>())
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -269,9 +342,10 @@ pub async fn publish(pool: &PgPool, job_id: i64, owner: &str, menu: &Menu) -> Re
 }
 
 /// Record a run the collector refused. The head does not move.
-pub async fn reject(pool: &PgPool, job_id: i64, owner: &str, reason: &str) -> Result<Outcome, DbError> {
+pub async fn reject(pool: &PgPool, job: &Claimed, owner: &str, reason: &str) -> Result<Outcome, DbError> {
+    let job_id = job.id;
     let mut tx = pool.begin().await?;
-    let store_id = fence(&mut tx, job_id, owner).await?;
+    let store_id = fence(&mut tx, job, owner).await?;
     let run_id = insert_run(&mut tx, &store_id, job_id, "rejected", Some(reason), 0).await?;
     finish_job(&mut tx, job_id, "rejected").await?;
     tx.commit().await?;
@@ -324,6 +398,22 @@ mod tests {
 
     fn shape(pairs: &[(&str, i64)]) -> BTreeMap<String, i64> {
         pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn a_slow_decline_is_caught_because_the_baseline_is_the_recent_max() {
+        // 60 -> 31 is a modest-looking drop; 31 -> 16 measured against 60 is not.
+        let recent_max = shape(&[("dairy", 60)]);
+        assert_eq!(shape_violation(&recent_max, &shape(&[("dairy", 31)])), None);
+        assert!(shape_violation(&recent_max, &shape(&[("dairy", 16)])).is_some());
+    }
+
+    #[test]
+    fn schema_names_are_plain_identifiers() {
+        assert!(valid_schema("shelfline_demo"));
+        assert!(!valid_schema("public"));
+        assert!(!valid_schema("x; drop table job"));
+        assert!(!valid_schema("Demo"));
     }
 
     #[test]
